@@ -7,7 +7,8 @@ const model = () => ({
   count: jest.fn(),
   create: jest.fn(),
   update: jest.fn(),
-  updateMany: jest.fn(),
+  updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+  deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
 });
 
 export function createPrismaMock() {
@@ -17,6 +18,7 @@ export function createPrismaMock() {
     morador: model(),
     usuario: model(),
     moradorImovel: model(),
+    refreshToken: model(),
     $queryRaw: jest.fn().mockResolvedValue([{ 1: 1 }]),
     $connect: jest.fn(),
     $disconnect: jest.fn(),

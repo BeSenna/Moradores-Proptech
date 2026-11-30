@@ -96,3 +96,22 @@ ALTER TABLE `morador_imovel` ADD CONSTRAINT `morador_imovel_imovel_id_fkey` FORE
 
 -- AddForeignKey
 ALTER TABLE `morador_imovel` ADD CONSTRAINT `morador_imovel_usuario_id_fkey` FOREIGN KEY (`usuario_id`) REFERENCES `usuario`(`usuario_id`) ON DELETE NO ACTION ON UPDATE NO ACTION;
+
+-- CreateTable
+CREATE TABLE `refresh_token` (
+    `refresh_token_id` INTEGER UNSIGNED NOT NULL AUTO_INCREMENT,
+    `usuario_id` INTEGER UNSIGNED NOT NULL,
+    `refresh_token_hash` CHAR(64) NOT NULL,
+    `refresh_token_familia` CHAR(36) NOT NULL,
+    `refresh_token_criado_em` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    `refresh_token_expira_em` DATETIME(3) NOT NULL,
+    `refresh_token_revogado_em` DATETIME(3) NULL,
+
+    UNIQUE INDEX `uk_refresh_token_hash`(`refresh_token_hash`),
+    INDEX `idx_refresh_token_usuario`(`usuario_id`),
+    INDEX `idx_refresh_token_familia`(`refresh_token_familia`),
+    PRIMARY KEY (`refresh_token_id`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+-- AddForeignKey
+ALTER TABLE `refresh_token` ADD CONSTRAINT `refresh_token_usuario_id_fkey` FOREIGN KEY (`usuario_id`) REFERENCES `usuario`(`usuario_id`) ON DELETE CASCADE ON UPDATE CASCADE;

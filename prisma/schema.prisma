@@ -85,6 +85,7 @@ model Usuario {
   usuarioStatus        Int           @map("usuario_status")
 
   moradorImoveis MoradorImovel[]
+  refreshTokens  RefreshToken[]
 
   @@map("usuario")
 }
@@ -110,4 +111,23 @@ model MoradorImovel {
   @@index([imovelId], map: "idx_morador_imovel_imovel")
   @@index([usuarioId], map: "fk_morador_imovel_usuario_idx")
   @@map("morador_imovel")
+}
+
+// Refresh tokens emitidos no login. O token em si (texto aleatório) NUNCA é guardado: só o hash SHA-256 dele.
+// Cada login abre uma "família"; a cada renovação o token usado é revogado e um novo entra na mesma família.
+// Se um token já revogado for apresentado de novo (sinal de roubo), a família inteira é revogada.
+model RefreshToken {
+  refreshTokenId         Int       @id @default(autoincrement()) @map("refresh_token_id") @db.UnsignedInt
+  usuarioId              Int       @map("usuario_id") @db.UnsignedInt
+  refreshTokenHash       String    @unique(map: "uk_refresh_token_hash") @map("refresh_token_hash") @db.Char(64)
+  refreshTokenFamilia    String    @map("refresh_token_familia") @db.Char(36)
+  refreshTokenCriadoEm   DateTime  @default(now()) @map("refresh_token_criado_em")
+  refreshTokenExpiraEm   DateTime  @map("refresh_token_expira_em")
+  refreshTokenRevogadoEm DateTime? @map("refresh_token_revogado_em")
+
+  usuario Usuario @relation(fields: [usuarioId], references: [usuarioId], onDelete: Cascade, onUpdate: Cascade)
+
+  @@index([usuarioId], map: "idx_refresh_token_usuario")
+  @@index([refreshTokenFamilia], map: "idx_refresh_token_familia")
+  @@map("refresh_token")
 }

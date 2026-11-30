@@ -101,11 +101,14 @@ export class UsuarioService {
     // relação depois exige atualizar o morador_imovel diretamente, não este endpoint.
     const { moradorImovelId, ...resto } = dto;
     try {
-      return await this.prisma.usuario.update({
+      const atualizado = await this.prisma.usuario.update({
         where: { usuarioId },
         data: resto,
         select: SEM_SENHA,
       });
+      // conta desativada: as sessões abertas (refresh tokens) deixam de poder ser renovadas
+      if (resto.usuarioStatus === 0) await this.revogarSessoes(usuarioId);
+      return atualizado;
     } catch (e) {
       this.tratarErroUnicidade(e);
     }
@@ -118,16 +121,28 @@ export class UsuarioService {
       where: { usuarioId },
       data: { usuarioSenhaHash },
     });
+    // quem trocou a senha (ou teve a senha trocada) sai de todos os aparelhos: os refresh tokens antigos deixam de valer
+    await this.revogarSessoes(usuarioId);
     return { mensagem: 'Senha atualizada com sucesso.' };
   }
 
   async remove(usuarioId: number) {
     await this.findOne(usuarioId);
     // soft-delete: revoga o acesso sem apagar o histórico de vínculos que apontam para este usuário
-    return this.prisma.usuario.update({
+    const desativado = await this.prisma.usuario.update({
       where: { usuarioId },
       data: { usuarioStatus: 0 },
       select: SEM_SENHA,
+    });
+    await this.revogarSessoes(usuarioId);
+    return desativado;
+  }
+
+  // Revoga todos os refresh tokens ativos da conta.
+  private revogarSessoes(usuarioId: number) {
+    return this.prisma.refreshToken.updateMany({
+      where: { usuarioId, refreshTokenRevogadoEm: null },
+      data: { refreshTokenRevogadoEm: new Date() },
     });
   }
 

@@ -78,7 +78,7 @@ const ERR = {
     }),
   },
   401: {
-    description: 'Token ausente, inválido ou expirado (o token vale 8h — faça login novamente).',
+    description: 'Token ausente, inválido ou expirado (renove com POST /auth/refresh ou faça login novamente).',
     content: json(ref('Erro'), { statusCode: 401, message: 'Unauthorized' }),
   },
   403: {
@@ -135,13 +135,13 @@ interface OpDef {
   public?: boolean; // sem token
   parameters?: any[];
   requestBody?: any;
-  ok: [code: number, description: string, schema: any, example?: any];
+  ok: [code: number, description: string, schema: any, example?: any]; // schema null = resposta sem corpo
   errors?: Array<[number, string?]>;
 }
 
 const op = (d: OpDef) => {
   const responses: Record<string, any> = {
-    [d.ok[0]]: { description: d.ok[1], content: json(d.ok[2], d.ok[3]) },
+    [d.ok[0]]: { description: d.ok[1], ...(d.ok[2] ? { content: json(d.ok[2], d.ok[3]) } : {}) }, // sem schema = sem corpo (204)
   };
   const errs: Array<[number, string?]> = [...(d.errors ?? [])];
   if (d.requestBody || (d.parameters ?? []).some((p) => p.in === 'query')) {
@@ -365,8 +365,18 @@ const schemas: Record<string, any> = {
     { usuarioLogin: str('admin'), senha: str('Admin@12345', undefined, { format: 'password' }) },
     ['usuarioLogin', 'senha'],
   ),
+  RefreshRequest: obj(
+    { refreshToken: str('mK3x9...', 'O refresh token recebido no login ou na última renovação', { maxLength: 200 }) },
+    ['refreshToken'],
+  ),
   LoginResponse: obj({
-    accessToken: str('eyJhbGciOiJIUzI1NiIs...', 'JWT — enviar em Authorization: Bearer <token>'),
+    accessToken: str('eyJhbGciOiJIUzI1NiIs...', 'JWT de vida curta — enviar em Authorization: Bearer <token>'),
+    expiresIn: int(28800, 'Validade do accessToken, em segundos (JWT_EXPIRES_IN)'),
+    refreshToken: str(
+      'mK3x9Qe2...',
+      'Texto aleatório de uso único, usado só em POST /auth/refresh e POST /auth/logout. Guarde com cuidado: quem o tiver renova a sessão.',
+    ),
+    refreshExpiresIn: int(604800, 'Validade do refreshToken, em segundos (REFRESH_EXPIRES_DAYS, padrão 7 dias)'),
     usuario: obj({
       usuarioId: int(42),
       usuarioLogin: str('ana.souza'),
@@ -464,7 +474,7 @@ const paths: Record<string, any> = {
       tag: 'Autenticação',
       summary: 'Login',
       description:
-        'Valida login e senha (hash bcrypt) de um usuário **ativo** e devolve o token JWT (validade configurada em `JWT_EXPIRES_IN`, padrão 8h). O `moradorId` é resolvido consultando `morador_imovel.usuario_id`.',
+        'Valida login e senha (hash bcrypt) de um usuário **ativo** e devolve o token JWT de acesso (validade em `JWT_EXPIRES_IN`, padrão 8h) e um **refresh token** (validade em `REFRESH_EXPIRES_DAYS`, padrão 7 dias) para renovar a sessão sem pedir a senha de novo. O `moradorId` é resolvido consultando `morador_imovel.usuario_id`.',
       public: true,
       requestBody: body('LoginRequest', { usuarioLogin: 'admin', senha: 'Admin@12345' }),
       ok: [
@@ -473,10 +483,50 @@ const paths: Record<string, any> = {
         ref('LoginResponse'),
         {
           accessToken: 'eyJhbGciOiJIUzI1NiIs...',
+          expiresIn: 28800,
+          refreshToken: 'mK3x9Qe2...',
+          refreshExpiresIn: 604800,
           usuario: { usuarioId: 42, usuarioLogin: 'ana.souza', usuarioPerfil: 'MORADOR', moradorId: 7 },
         },
       ],
       errors: [[401, 'Login ou senha inválidos.']],
+    }),
+  },
+  '/auth/refresh': {
+    post: op({
+      tag: 'Autenticação',
+      summary: 'Renovar a sessão (refresh token)',
+      description:
+        'Troca um refresh token válido por um **par novo** (accessToken + refreshToken). O refresh token usado é revogado: cada um vale **uma vez** (rotação), então o cliente deve guardar o novo. ' +
+        'Perfil, `moradorId` e `imovelIds` são lidos do banco de novo. ' +
+        'Se um refresh token já usado for apresentado outra vez (pode ter sido copiado), a sessão inteira é revogada e é preciso fazer login. ' +
+        'Também recusa (401) token desconhecido, expirado ou de conta desativada. Rota pública: não precisa do accessToken (que pode já ter expirado). Renove **uma vez por vez**: duas chamadas simultâneas com o mesmo token fazem a segunda receber 401.',
+      public: true,
+      requestBody: body('RefreshRequest', { refreshToken: 'mK3x9Qe2...' }),
+      ok: [
+        200,
+        'Sessão renovada',
+        ref('LoginResponse'),
+        {
+          accessToken: 'eyJhbGciOiJIUzI1NiIs...',
+          expiresIn: 28800,
+          refreshToken: 'pR7aT1vB...',
+          refreshExpiresIn: 604800,
+          usuario: { usuarioId: 42, usuarioLogin: 'ana.souza', usuarioPerfil: 'MORADOR', moradorId: 7 },
+        },
+      ],
+      errors: [[401, 'Sessão expirada ou inválida. Faça login novamente.']],
+    }),
+  },
+  '/auth/logout': {
+    post: op({
+      tag: 'Autenticação',
+      summary: 'Sair (encerrar a sessão)',
+      description:
+        'Revoga o refresh token informado e todos os que vieram dele nesta sessão (os outros aparelhos da conta continuam logados). Não dá erro se o token for desconhecido ou já estiver revogado. O accessToken já emitido continua válido até expirar (por isso ele tem vida curta).',
+      public: true,
+      requestBody: body('RefreshRequest', { refreshToken: 'mK3x9Qe2...' }),
+      ok: [204, 'Sessão encerrada (sem corpo)', null],
     }),
   },
   '/auth/me': {
@@ -871,6 +921,7 @@ const document: OpenAPIObject = {
       '1. Em *Autenticação → POST /auth/login*, clique em *Try it out* e execute (o exemplo já vem preenchido).',
       '2. Copie o `accessToken` da resposta, clique em **Authorize** e cole só o token (sem a palavra `Bearer`).',
       '3. Execute qualquer rota. Rotas com 🔒 exigem token; as marcadas como *SINDICO* exigem também esse perfil (senão: 403).',
+      '4. Quando o `accessToken` expirar, use *POST /auth/refresh* com o `refreshToken` do login (cada refresh token vale uma vez: guarde o novo).',
       '',
       '**Convenções**',
       '- Em produção a API é publicada em `http://academico3.rj.senac.br/condominio/morador`; o servidor retira esse trecho, então as rotas abaixo valem a partir dali (ex.: `/condominio/morador/bloco`).',
@@ -886,7 +937,7 @@ const document: OpenAPIObject = {
   servers: [{ url: caminhoApi(), description: 'MS Moradores' }],
   tags: [
     { name: 'Saúde', description: 'Health check da API e do banco' },
-    { name: 'Autenticação', description: 'Login e verificação do token JWT' },
+    { name: 'Autenticação', description: 'Login, renovação (refresh token), logout e verificação do token JWT' },
     { name: 'Bloco', description: 'Blocos (torres) do condomínio' },
     { name: 'Imóvel', description: 'Apartamentos e coberturas' },
     { name: 'Morador', description: 'Cadastro de moradores' },
@@ -896,7 +947,7 @@ const document: OpenAPIObject = {
   paths,
   components: {
     securitySchemes: {
-      JWT: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT', description: 'Token obtido em POST /auth/login' },
+      JWT: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT', description: 'accessToken obtido em POST /auth/login (ou renovado em POST /auth/refresh)' },
     },
     schemas,
   },

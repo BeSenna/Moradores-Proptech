@@ -155,10 +155,53 @@ Nenhum `DELETE` do CRUD apaga linha — todos fazem soft-delete via essa coluna.
 
    `imovelIds` são os imóveis com vínculo ativo do morador (vazio para o síndico); o MS Financeiro usa essa lista
    para mostrar ao morador só as cobranças do imóvel dele. O token é fixo: se os vínculos mudarem, o morador
-   só passa a ver a mudança depois de fazer login de novo.
+   só passa a ver a mudança quando o token for renovado (`POST /auth/refresh`) ou depois de um novo login.
 
-7. O cliente guarda o token e passa a enviá-lo em `Authorization: Bearer <token>`
-   em toda chamada protegida.
+7. A resposta também traz um **refresh token** (veja [Refresh token](#refresh-token)). O cliente guarda os dois
+   e passa a enviar o `accessToken` em `Authorization: Bearer <token>` em toda chamada protegida.
+
+### Refresh token
+
+O `accessToken` (JWT) é de vida curta; o **refresh token** permite renovar a sessão sem pedir a senha de novo.
+
+| Item | Como é |
+|---|---|
+| Formato | texto aleatório de 64 caracteres (48 bytes), **não** é JWT |
+| Onde fica | tabela `refresh_token`, só o **hash SHA-256** (quem lê o banco não consegue usar o token) |
+| Validade | `REFRESH_EXPIRES_DAYS` (padrão 7 dias); o `accessToken` vale `JWT_EXPIRES_IN` (padrão `8h`) |
+| Uso único | cada renovação revoga o token usado e entrega um novo (**rotação**) |
+| Sessão | cada login abre uma "família" de tokens; cada aparelho tem a sua |
+
+**Fluxo**
+
+1. `POST /auth/login` → `{ accessToken, expiresIn, refreshToken, refreshExpiresIn, usuario }`.
+2. Quando o `accessToken` vencer (ou o frontend receber `401`), o cliente chama `POST /auth/refresh` com
+   `{ "refreshToken": "..." }` e recebe o mesmo formato do login, com **tokens novos**. Deve guardar o novo
+   refresh token e descartar o antigo.
+3. `POST /auth/logout` com o refresh token encerra a sessão (revoga a família). Responde `204`, mesmo se o token já
+   estiver revogado ou for desconhecido.
+
+**Regras de segurança**
+
+- **Reuso:** se um refresh token já usado aparecer de novo (pode ter sido copiado), a família inteira é revogada
+  e é preciso fazer login.
+- **Conta desativada, senha trocada:** `DELETE /usuario/:id`, `PATCH /usuario/:id` com `usuarioStatus: 0` e
+  `PATCH /usuario/:id/senha` revogam todos os refresh tokens da conta. O `accessToken` já emitido de uma conta
+  desativada já deixava de valer na hora (veja **Guards**); depois de trocar a senha ele só vence no prazo normal.
+- **Dados atualizados:** perfil, `moradorId` e `imovelIds` são lidos do banco a cada renovação, então uma relação
+  criada ou encerrada passa a valer na renovação, sem novo login.
+- **Renovação simultânea:** duas chamadas ao mesmo tempo com o mesmo token fazem a segunda receber `401`. O cliente
+  deve renovar **uma vez por vez** (por exemplo, compartilhando a mesma chamada entre as requisições que falharam).
+- **Logs:** o refresh token puro nunca vai para o log.
+- **Limpeza:** a cada login são apagados os tokens vencidos da própria conta.
+- **Encurtando o access token:** com o frontend renovando sozinho, dá para usar `JWT_EXPIRES_IN=15m`. Enquanto o
+  frontend não renovar, mantenha `8h`, ou o usuário será deslogado a cada 15 minutos.
+- **Gateway:** `POST /auth/refresh` e `POST /auth/logout` precisam ser **rotas públicas** da API no gateway, junto com
+  `POST /auth/login` e `GET /health`, porque o `accessToken` costuma já ter expirado quando elas são chamadas.
+
+**Tabela no banco.** O refresh token exige a tabela `refresh_token`. No servidor da faculdade o **professor** precisa
+executar `database/refresh_token.sql` **antes** de publicar esta versão (veja [Banco de dados](#banco-de-dados)). Se a tabela
+ainda não existir, o login continua funcionando, mas sem refresh token, e o erro aparece no log.
 
 ### Guards
 
@@ -180,7 +223,7 @@ Nenhum `DELETE` do CRUD apaga linha — todos fazem soft-delete via essa coluna.
 
 | Operação | Quem pode |
 |---|---|
-| `POST /auth/login` e `GET /health` | qualquer um (rotas públicas) |
+| `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout` e `GET /health` | qualquer um (rotas públicas) |
 | `GET` de bloco e de imóvel (lista e detalhe) | qualquer usuário autenticado (no detalhe do imóvel, o `MORADOR` não vê CPF/e-mail/telefone dos moradores vinculados) |
 | `GET` da **lista** de moradores e da **lista** de relações | só `SINDICO` (dados pessoais — LGPD) |
 | `GET /morador/:id` e `GET /morador-imovel/:id` | `SINDICO` (qualquer registro) ou o próprio morador (`moradorId` do token); outro morador recebe `403` |
@@ -196,7 +239,8 @@ ms-moradores/
 │   └── migrations/            # migrations (criação das tabelas)
 ├── prisma.config.ts           # config do Prisma 7 (schema, migrations, DATABASE_URL)
 ├── database/
-│   └── Morador.sql                      # DDL anterior, mantido como referência
+│   ├── Morador.sql                      # DDL anterior, mantido como referência (inclui refresh_token)
+│   └── refresh_token.sql                # só a tabela refresh_token, para bancos que já existem
 ├── test/                      # testes e2e e helpers (mock do Prisma)
 ├── src/
 │   ├── main.ts                 # bootstrap (porta 7522)
@@ -496,12 +540,13 @@ Quem roda localmente também atualiza o próprio `.env`. Nenhum arquivo do repos
 ## Banco de dados
 
 O schema (`prisma/schema.prisma`) espelha o banco `condominio_moradores`. As tabelas são `bloco`, `imovel`,
-`morador`, `usuario` e `morador_imovel`.
+`morador`, `usuario`, `morador_imovel` e `refresh_token`.
 
 | Onde | Como as tabelas são criadas |
 |---|---|
 | **Servidor da faculdade** (MySQL 5.7) | O **professor** executa `prisma/migrations/20261019000000_init/migration.sql` (cria só as tabelas; o banco já existe). O usuário da aplicação não tem permissão de `CREATE`/`ALTER` |
-| **MySQL local** (desenvolvimento) | `npx prisma migrate deploy` (migration `20261019000000_init`) |
+| **Servidor da faculdade, banco que já existe** | Para a tabela do refresh token, o professor executa só `database/refresh_token.sql` (migration `20261130000000_refresh_token`). Não altera nenhuma tabela existente |
+| **MySQL local** (desenvolvimento) | `npx prisma migrate deploy` (migrations `20261019000000_init` e `20261130000000_refresh_token`) |
 
 **Em tempo de execução** a API só precisa de `SELECT/INSERT/UPDATE/DELETE`: todas as exclusões são lógicas
 (`UPDATE` do `*_status`).
@@ -541,7 +586,8 @@ própios dados (LGPD), a validação de CPF e dos filtros de query (400 em vez d
 | `DATABASE_URL` | String de conexão MySQL (`mysql://usuario:senha@host:3306/banco`). No servidor da faculdade: `...@edumysql.acesso.rj.senac.br:3306/20262m_prj5_condominio_morador` |
 | `PORT` | Porta HTTP do serviço (padrão `7522`) |
 | `JWT_SECRET` | Chave de assinatura do JWT — **deve ser a mesma** nos outros microsserviços, para que todos validem o mesmo token. Obrigatória no Docker |
-| `JWT_EXPIRES_IN` | Validade do token (padrão `8h`) |
+| `JWT_EXPIRES_IN` | Validade do `accessToken` (padrão `8h`; ex.: `15m`, `1h`, `7d`) |
+| `REFRESH_EXPIRES_DAYS` | Validade do refresh token, em dias (padrão `7`) |
 | `RABBITMQ_URL` | URL de conexão do broker de eventos |
 | `ADMIN_LOGIN` | Login do síndico inicial criado automaticamente (padrão `admin`) |
 | `ADMIN_SENHA` | Senha do síndico inicial (mín. 8 caracteres; o ideal é seguir a [política de senha](#política-de-senha)). Sem ela, o síndico inicial não é criado |
@@ -562,7 +608,9 @@ As rotas abaixo valem a partir da raiz da API (ex.: `/auth/login`); no endereço
 
 | Método | Rota | Acesso | Descrição |
 |---|---|---|---|
-| `POST` | `/auth/login` | público | `{ usuarioLogin, senha }` → `{ accessToken, usuario }` |
+| `POST` | `/auth/login` | público | `{ usuarioLogin, senha }` → `{ accessToken, expiresIn, refreshToken, refreshExpiresIn, usuario }` |
+| `POST` | `/auth/refresh` | público | `{ refreshToken }` → mesmo formato do login, com tokens novos (o usado é revogado). `401` se for desconhecido, expirado, reutilizado ou de conta desativada |
+| `POST` | `/auth/logout` | público | `{ refreshToken }` → `204`. Revoga a sessão; não dá erro se o token for desconhecido |
 | `GET` | `/auth/me` | 🔒 | Retorna o payload decodificado do token atual |
 
 <details>
@@ -577,6 +625,9 @@ Resposta `201 Created`:
 ```json
 {
   "accessToken": "eyJhbGciOiJIUzI1NiIs...",
+  "expiresIn": 28800,
+  "refreshToken": "mK3x9Qe2...",
+  "refreshExpiresIn": 604800,
   "usuario": {
     "usuarioId": 42,
     "usuarioLogin": "ana.souza",
@@ -587,6 +638,21 @@ Resposta `201 Created`:
 ```
 
 Resposta `401 Unauthorized` (login ou senha errados): `{ "message": "Login ou senha inválidos." }`
+</details>
+
+<details>
+<summary>Exemplo — POST /auth/refresh e POST /auth/logout</summary>
+
+Requisição (as duas rotas):
+```json
+{ "refreshToken": "mK3x9Qe2..." }
+```
+
+`POST /auth/refresh` → `200 OK`, mesmo corpo do login, com `accessToken` e `refreshToken` **novos** (guarde o novo).
+`POST /auth/logout` → `204 No Content`, sem corpo.
+
+Resposta `401 Unauthorized` (token desconhecido, expirado, já usado ou de conta desativada):
+`{ "message": "Sessão expirada ou inválida. Faça login novamente." }`
 </details>
 
 ### Bloco
@@ -767,7 +833,7 @@ Medidas para a aplicação entrar em produção, seguindo o material da discipli
 | Medida | Como está no projeto |
 |---|---|
 | Credenciais fora do código | `DATABASE_URL`, `JWT_SECRET`, `ADMIN_SENHA` vêm do Infisical (ou `.env`, que não vai para o Git); a API não sobe sem `JWT_SECRET` |
-| JWT com expiração | `JWT_EXPIRES_IN` (padrão `8h`); além disso, conta desativada perde o acesso na hora |
+| JWT com expiração e refresh token | `JWT_EXPIRES_IN` (padrão `8h`) e refresh token com rotação, uso único e detecção de reuso (veja [Refresh token](#refresh-token)); conta desativada perde o acesso na hora |
 | Validação de entrada | `ValidationPipe` com `whitelist` e `forbidNonWhitelisted`; filtros de query inválidos viram `400` |
 | Autorização no servidor | `JwtAuthGuard` + `RolesGuard` em todas as rotas, e o morador só lê os próprios dados (LGPD) |
 | Senha nunca em texto puro | hash bcrypt; o hash nunca sai nas respostas |
@@ -875,8 +941,10 @@ No servidor, veja com `docker logs -f moradores-proptech`. O formato é de texto
   aplicação não tem `CREATE`/`ALTER`); mudanças de schema seguem o fluxo da seção [Banco de dados](#banco-de-dados).
 - Os testes automatizados não usam um MySQL real (Prisma mockado). Um próximo passo
   é uma suíte de integração contra um MySQL descartável (ex.: Testcontainers).
-- Trocar a senha de um usuário (`PATCH /usuario/:id/senha`) ainda não invalida os
-  tokens já emitidos dele — apenas desativar a conta faz isso.
+- Trocar a senha de um usuário (`PATCH /usuario/:id/senha`) revoga os refresh tokens dele, mas o `accessToken` já
+  emitido continua valendo até vencer (por isso ele deve ter vida curta) — apenas desativar a conta o derruba na hora.
+- O frontend ainda precisa usar o refresh token (renovar ao receber `401`) e o gateway precisa liberar
+  `POST /auth/refresh` e `POST /auth/logout` como rotas públicas; só depois dá para encurtar o `JWT_EXPIRES_IN`.
 - Ainda **não** aplicados do material de Hardening: `enableCors()` está aberto para qualquer origem (o frontend usa o
   gateway, na mesma origem, então dá para restringir por variável de ambiente); o login não tem limite de tentativas;
   o filtro de erros do Prisma devolve a mensagem do Prisma ao cliente; e o `npm audit` aponta vulnerabilidades em

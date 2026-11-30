@@ -37,6 +37,7 @@ services:
       PORT: 7522
       JWT_SECRET: ${JWT_SECRET:?defina JWT_SECRET (Infisical ou .env)}
       JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-8h}
+      REFRESH_EXPIRES_DAYS: ${REFRESH_EXPIRES_DAYS:-7}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://guest:guest@rabbitmq:5672}
       ADMIN_LOGIN: ${ADMIN_LOGIN:-admin}
       ADMIN_SENHA: ${ADMIN_SENHA:-}

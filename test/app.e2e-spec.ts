@@ -159,6 +159,142 @@ describe('MS Moradores (e2e)', () => {
     });
   });
 
+  describe('refresh token', () => {
+    // "tabela" refresh_token em memória (create / findUnique / updateMany), igual ao comportamento do banco
+    let tokens: any[];
+    const http = () => request(app.getHttpServer());
+    const login = (usuarioLogin = 'ana', senha = 'senha1234') => http().post('/auth/login').send({ usuarioLogin, senha });
+
+    beforeEach(() => {
+      tokens = [];
+      prisma.refreshToken.create.mockImplementation(async ({ data }: any) => {
+        const r = { refreshTokenId: tokens.length + 1, refreshTokenRevogadoEm: null, ...data };
+        tokens.push(r);
+        return r;
+      });
+      prisma.refreshToken.findUnique.mockImplementation(async ({ where }: any) => {
+        const r = tokens.find((t) => t.refreshTokenHash === where.refreshTokenHash);
+        return r ? { ...r, usuario: usuarios.get(r.usuarioId) ?? null } : null;
+      });
+      prisma.refreshToken.updateMany.mockImplementation(async ({ where, data }: any) => {
+        let count = 0;
+        for (const t of tokens) {
+          const bate =
+            (where.refreshTokenId === undefined || t.refreshTokenId === where.refreshTokenId) &&
+            (where.refreshTokenFamilia === undefined || t.refreshTokenFamilia === where.refreshTokenFamilia) &&
+            (where.usuarioId === undefined || t.usuarioId === where.usuarioId) &&
+            (where.refreshTokenRevogadoEm !== null || t.refreshTokenRevogadoEm === null);
+          if (bate) { Object.assign(t, data); count++; }
+        }
+        return { count };
+      });
+    });
+
+    it('o login devolve refreshToken, tempos de validade e guarda só o hash', async () => {
+      const res = await login().expect(201);
+
+      expect(res.body.refreshToken).toEqual(expect.any(String));
+      expect(res.body.expiresIn).toBe(3600); // JWT_EXPIRES_IN=1h nos testes
+      expect(res.body.refreshExpiresIn).toBe(7 * 86400);
+      expect(tokens).toHaveLength(1);
+      expect(tokens[0].refreshTokenHash).toHaveLength(64);
+      expect(JSON.stringify(tokens)).not.toContain(res.body.refreshToken);
+    });
+
+    it('POST /auth/refresh é público e devolve um par novo que funciona', async () => {
+      const { body } = await login();
+
+      const res = await http().post('/auth/refresh').send({ refreshToken: body.refreshToken }).expect(200);
+
+      expect(res.body.refreshToken).not.toBe(body.refreshToken);
+      expect(res.body.usuario).toMatchObject({ usuarioLogin: 'ana', usuarioPerfil: 'MORADOR' });
+      await http().get('/auth/me').set(bearer(res.body.accessToken)).expect(200);
+    });
+
+    it('funciona com o access token já vencido (a rota não exige Authorization)', async () => {
+      const { body } = await login();
+      const vencido = jwt.sign({ sub: MORADOR, usuarioId: MORADOR }, { expiresIn: -10 });
+      await http().get('/auth/me').set(bearer(vencido)).expect(401);
+
+      await http().post('/auth/refresh').send({ refreshToken: body.refreshToken }).expect(200);
+    });
+
+    it('cada refresh token vale uma vez; reusar o antigo derruba a sessão inteira', async () => {
+      const { body: a } = await login();
+      const { body: b } = await http().post('/auth/refresh').send({ refreshToken: a.refreshToken }).expect(200);
+
+      await http().post('/auth/refresh').send({ refreshToken: a.refreshToken }).expect(401); // reuso do antigo
+      await http().post('/auth/refresh').send({ refreshToken: b.refreshToken }).expect(401); // o novo caiu junto
+    });
+
+    it('sessões em aparelhos diferentes são independentes', async () => {
+      const { body: celular } = await login();
+      const { body: pc } = await login();
+
+      await http().post('/auth/logout').send({ refreshToken: celular.refreshToken }).expect(204);
+
+      await http().post('/auth/refresh').send({ refreshToken: celular.refreshToken }).expect(401);
+      await http().post('/auth/refresh').send({ refreshToken: pc.refreshToken }).expect(200);
+    });
+
+    it('logout invalida o refresh token; sair de novo ou com token desconhecido não dá erro', async () => {
+      const { body } = await login();
+
+      await http().post('/auth/logout').send({ refreshToken: body.refreshToken }).expect(204);
+      await http().post('/auth/logout').send({ refreshToken: body.refreshToken }).expect(204);
+      await http().post('/auth/logout').send({ refreshToken: 'nunca-existiu' }).expect(204);
+      await http().post('/auth/refresh').send({ refreshToken: body.refreshToken }).expect(401);
+    });
+
+    it('token desconhecido → 401', async () => {
+      await http().post('/auth/refresh').send({ refreshToken: 'lixo' }).expect(401);
+    });
+
+    it('corpo inválido → 400', async () => {
+      await http().post('/auth/refresh').send({}).expect(400);
+      await http().post('/auth/refresh').send({ refreshToken: '' }).expect(400);
+      await http().post('/auth/refresh').send({ refreshToken: 'x'.repeat(201) }).expect(400);
+      await http().post('/auth/logout').send({}).expect(400);
+    });
+
+    it('conta desativada não consegue renovar', async () => {
+      const { body } = await login();
+      usuarios.get(MORADOR).usuarioStatus = 0;
+
+      await http().post('/auth/refresh').send({ refreshToken: body.refreshToken }).expect(401);
+    });
+
+    it('trocar a senha da conta revoga os refresh tokens dela', async () => {
+      const { body } = await login();
+
+      await http()
+        .patch(`/usuario/${MORADOR}/senha`)
+        .set(bearer(tokenDe(SINDICO, 'SINDICO')))
+        .send({ novaSenha: 'NovaSenha@123' })
+        .expect(200);
+
+      await http().post('/auth/refresh').send({ refreshToken: body.refreshToken }).expect(401);
+    });
+
+    it('desativar a conta (DELETE /usuario/:id) revoga os refresh tokens dela', async () => {
+      const { body } = await login();
+      prisma.usuario.update.mockResolvedValue({ usuarioId: MORADOR, usuarioStatus: 0 });
+
+      await http().delete(`/usuario/${MORADOR}`).set(bearer(tokenDe(SINDICO, 'SINDICO'))).expect(200);
+
+      expect(tokens.every((t) => t.refreshTokenRevogadoEm instanceof Date)).toBe(true);
+    });
+
+    it('a renovação relê os imóveis do morador (relação nova vale sem novo login)', async () => {
+      const { body } = await login();
+      prisma.moradorImovel.findMany.mockResolvedValue([{ imovelId: 5 }]);
+
+      const res = await http().post('/auth/refresh').send({ refreshToken: body.refreshToken }).expect(200);
+
+      expect((jwt.decode(res.body.accessToken) as any).imovelIds).toEqual([5]);
+    });
+  });
+
   describe('permissões por perfil', () => {
     it('SÍNDICO consegue listar moradores (GET) → 200', async () => {
       prisma.morador.findMany.mockResolvedValue([]);
@@ -421,7 +557,7 @@ describe('MS Moradores (e2e)', () => {
   });
 
   describe('Swagger', () => {
-    it('serve a UI e o JSON com as 30 operações', async () => {
+    it('serve a UI e o JSON com as 32 operações', async () => {
       await request(app.getHttpServer()).get('/docs').expect(200);
 
       const res = await request(app.getHttpServer()).get('/docs-json').expect(200);
@@ -429,7 +565,7 @@ describe('MS Moradores (e2e)', () => {
         (soma: number, rota: any) => soma + Object.keys(rota).length,
         0,
       );
-      expect(ops).toBe(30);
+      expect(ops).toBe(32);
       expect(res.body.components.securitySchemes.JWT).toBeDefined();
       // a própria página explica quando ela fica disponível
       expect(res.body.info.description).toContain('SWAGGER_ENABLED=true');
