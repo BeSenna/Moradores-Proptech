@@ -1,5 +1,5 @@
 // Schema Prisma do MS Moradores (banco condominio_moradores)
-// Espelha fielmente Morador.sql — nomes de coluna preservados via @map
+// Espelha fielmente o SQL em prisma/migrations/20261019000000_init — nomes de coluna preservados via @map
 
 generator client {
   provider     = "prisma-client"

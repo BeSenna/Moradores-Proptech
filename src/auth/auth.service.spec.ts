@@ -195,7 +195,7 @@ describe('AuthService — refresh token', () => {
       expect(res.accessToken).toBe('access-novo');
       expect(res.refreshToken).toBeUndefined();
       expect(res.refreshExpiresIn).toBeUndefined();
-      expect(erro).toHaveBeenCalledWith(expect.stringContaining('database/refresh_token.sql'));
+      expect(erro).toHaveBeenCalledWith(expect.stringContaining('prisma/migrations/20261130000000_refresh_token/migration.sql'));
     });
 
     it('dois logins geram refresh tokens e famílias diferentes', async () => {

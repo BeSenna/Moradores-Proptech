@@ -186,10 +186,10 @@ export class AuthService {
       });
     } catch (e) {
       // Não derruba o login: se a tabela refresh_token ainda não existe no banco (o professor precisa rodar
-      // database/refresh_token.sql), o usuário entra normalmente, só sem refresh token, até a tabela ser criada.
+      // prisma/migrations/20261130000000_refresh_token/migration.sql), o usuário entra normalmente, só sem refresh token, até a tabela ser criada.
       refreshGravado = false;
       this.logger.error(
-        `Refresh token não gravado | usuario=${usuario.usuarioId} | a tabela refresh_token existe? (database/refresh_token.sql) | erro=${textoSeguroParaLog(e instanceof Error ? e.message : String(e))}`,
+        `Refresh token não gravado | usuario=${usuario.usuarioId} | a tabela refresh_token existe? (prisma/migrations/20261130000000_refresh_token/migration.sql) | erro=${textoSeguroParaLog(e instanceof Error ? e.message : String(e))}`,
       );
     }
 

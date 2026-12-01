@@ -200,7 +200,7 @@ O `accessToken` (JWT) é de vida curta; o **refresh token** permite renovar a se
   `POST /auth/login` e `GET /health`, porque o `accessToken` costuma já ter expirado quando elas são chamadas.
 
 **Tabela no banco.** O refresh token exige a tabela `refresh_token`. No servidor da faculdade o **professor** precisa
-executar `database/refresh_token.sql` **antes** de publicar esta versão (veja [Banco de dados](#banco-de-dados)). Se a tabela
+executar `prisma/migrations/20261130000000_refresh_token/migration.sql` **antes** de publicar esta versão (veja [Banco de dados](#banco-de-dados)). Se a tabela
 ainda não existir, o login continua funcionando, mas sem refresh token, e o erro aparece no log.
 
 ### Guards
@@ -238,9 +238,6 @@ ms-moradores/
 │   ├── schema.prisma          # schema do banco condominio_moradores
 │   └── migrations/            # migrations (criação das tabelas)
 ├── prisma.config.ts           # config do Prisma 7 (schema, migrations, DATABASE_URL)
-├── database/
-│   ├── Morador.sql                      # DDL anterior, mantido como referência (inclui refresh_token)
-│   └── refresh_token.sql                # só a tabela refresh_token, para bancos que já existem
 ├── test/                      # testes e2e e helpers (mock do Prisma)
 ├── src/
 │   ├── main.ts                 # bootstrap (porta 7522)
@@ -545,7 +542,7 @@ O schema (`prisma/schema.prisma`) espelha o banco `condominio_moradores`. As tab
 | Onde | Como as tabelas são criadas |
 |---|---|
 | **Servidor da faculdade** (MySQL 5.7) | O **professor** executa `prisma/migrations/20261019000000_init/migration.sql` (cria só as tabelas; o banco já existe). O usuário da aplicação não tem permissão de `CREATE`/`ALTER` |
-| **Servidor da faculdade, banco que já existe** | Para a tabela do refresh token, o professor executa só `database/refresh_token.sql` (migration `20261130000000_refresh_token`). Não altera nenhuma tabela existente |
+| **Servidor da faculdade, banco que já existe** | Para a tabela do refresh token, o professor executa só `prisma/migrations/20261130000000_refresh_token/migration.sql`. Não altera nenhuma tabela existente |
 | **MySQL local** (desenvolvimento) | `npx prisma migrate deploy` (migrations `20261019000000_init` e `20261130000000_refresh_token`) |
 
 **Em tempo de execução** a API só precisa de `SELECT/INSERT/UPDATE/DELETE`: todas as exclusões são lógicas
