@@ -958,12 +958,5 @@ são cadastrados depois pelo síndico (`POST /usuario`).
 
 npx infisical run --env=dev -- docker compose up --build
 
-## Primeiro acesso
-
-git clone https://github.com/BeSenna/Moradores-Proptech.git
-cd Moradores-Proptech
-npm install                  # só para trazer o CLI do Infisical (@infisical/cli)
-npx infisical login          # uma vez
-npx infisical run --env=dev -- docker compose up --build
 
 
